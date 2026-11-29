@@ -15,7 +15,12 @@ chown advent:advent $APP/.env; chmod 600 $APP/.env
 
 echo "== node deps"
 node -v
-( cd $APP/keeper && sudo -u advent npm ci --omit=dev --no-audit --no-fund 2>&1 | tail -2 )
+# a failed install must stop the deploy and show why (not two quiet lines), then prove the keeper's modules load
+if ! ( cd $APP/keeper && sudo -u advent npm ci --omit=dev --no-audit --no-fund >/tmp/advent-npm.log 2>&1 ); then
+  cat /tmp/advent-npm.log; echo "npm ci FAILED"; exit 1
+fi
+tail -2 /tmp/advent-npm.log
+( cd $APP/keeper && sudo -u advent node -e 'import("./src/claim.mjs").catch(e=>{console.error("claim.mjs does not load:",e.message);process.exit(1)})' >/dev/null 2>&1 ) || { echo "the keeper modules do not load after npm ci"; exit 1; }
 
 echo "== systemd"
 cp $APP/deploy/advent-*.service /etc/systemd/system/
