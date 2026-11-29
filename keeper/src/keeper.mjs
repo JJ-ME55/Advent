@@ -1,5 +1,6 @@
 // The ADVENT keeper. Every tick (TICK_SECONDS, default 20):
-//   1. claim: sweep pump.fun creator fees into the treasury when the vault holds > CLAIM_MIN_SOL, then split what
+//   1. claim: collect the Meteora partner fee (the curve's, and after graduation the locked DAMM v2 position's) into
+//      the treasury when more than CLAIM_MIN_SOL is waiting (claim.mjs), then split what
 //      arrived 70/10/10/10 to the door, Christmas, bonus and team wallets (every split is a plain transfer with a memo);
 //   2. snapshot + commit: at a door's snapshot time (door time - 10 min) build the list from the coin's balance
 //      history, publish it to DRAWS_DIR, send the commit memo;
@@ -10,8 +11,9 @@
 //      paid: a winner finds out by opening their door on the site and claims there (api.mjs + claims.mjs). The full
 //      result goes to RESULTS_DIR (private); the published door-<d>.json names a winner only once they've opened;
 //   4. publish snapshot.json for the site and the bot; alert on anything that fails.
-// Environment: RPC_URL (comma list), HELIUS_API_KEY, MINT, TREASURY_KEYPAIR (pump creator wallet), DOOR_KEYPAIR,
-// BONUS_KEYPAIR, XMAS_WALLET, TEAM_WALLET, EXCLUDE (comma list; curve/pool/treasury/door/bonus/xmas/team are added),
+// Environment: RPC_URL (comma list), HELIUS_API_KEY, MINT, METEORA_CONFIG (the DBC config the pool was made from),
+// TREASURY_KEYPAIR (the Meteora partner / feeClaimer), DOOR_KEYPAIR, BONUS_KEYPAIR, XMAS_WALLET, TEAM_WALLET, EXCLUDE
+// (comma list of team wallets; the Meteora vault authorities and treasury/door/bonus/xmas/team are added),
 // DRAWS_DIR (public), RESULTS_DIR and CLAIMS_FILE (private, shared with the API), STATE_FILE, BONUS_ENTRANTS_FILE
 // (json array per door, written by the API), ALERT_WEBHOOK, ONCE=1.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
@@ -20,7 +22,7 @@ import { connections, loadKeypair, balanceOf, sendSol, sendMemo, signatureStatus
 import { snapshot, commit, settle } from "./draw.mjs";
 import { replay, buildList } from "./drum.mjs";
 import { nextDoor, isSnapshotDue, isSettleDue, doorTime, doorRoundTime, snapshotTime, LAST_DOOR } from "./doors.mjs";
-import { claimCreatorFees } from "./claim.mjs";
+import { claimCreatorFees, LAUNCH_EXCLUSIONS } from "./claim.mjs";
 import { createClaims, availablePot, CLAIM_DEADLINE_SECONDS } from "./claims.mjs";
 
 const env = (k, d) => { const v = process.env[k] ?? d; if (v === undefined || v === "") throw new Error(`${k} is required`); return v; };
@@ -53,7 +55,7 @@ const bonus = loadKeypair(env("BONUS_KEYPAIR"));
 const xmasKey = process.env.XMAS_KEYPAIR ? loadKeypair(process.env.XMAS_KEYPAIR) : null; // optional: lets the keeper pour the Christmas pot into door 25
 const xmas = xmasKey ? xmasKey.publicKey : new PublicKey(env("XMAS_WALLET")), team = new PublicKey(env("TEAM_WALLET"));
 const wallets = { door: door.publicKey, xmas, bonus: bonus.publicKey, team };
-const EXCLUDE = [...new Set([...(process.env.EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean), treasury.publicKey.toBase58(), door.publicKey.toBase58(), bonus.publicKey.toBase58(), xmas.toBase58(), team.toBase58()])];
+const EXCLUDE = [...new Set([...(process.env.EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean), ...LAUNCH_EXCLUSIONS, treasury.publicKey.toBase58(), door.publicKey.toBase58(), bonus.publicKey.toBase58(), xmas.toBase58(), team.toBase58()])];
 const cfg = { mint: MINT, exclude: EXCLUDE, doorWallet: door.publicKey.toBase58(), reserveLamports: RESERVE, floorLamports: BigInt(Math.round(num("FLOOR_SOL", 0.1) * LAMPORTS_PER_SOL)) };
 
 let state = { doors: {}, claimed: "0", split: "0", alerts: {}, lastDeltaSig: null };
@@ -84,10 +86,10 @@ const chain = {
 };
 
 async function claimAndSplit() {
-  if (process.env.CLAIM === "0") return; // no pump.fun on devnet: fees arrive by hand
+  if (process.env.CLAIM === "0") return; // rehearsals: fees arrive by hand
   const got = await claimCreatorFees(conns, treasury, MINT, CLAIM_MIN);
   if (!got) return;
-  log(`claim(${got.lamports} lamports) tx ${got.signature}`);
+  log(`claim(${got.lamports} lamports) curve ${got.curve} + pool ${got.damm} tx ${got.signature}`);
   state.claimed = (BigInt(state.claimed) + got.lamports).toString();
   const spendable = (await balanceOf(conns, treasury.publicKey)) - RESERVE;
   if (spendable <= 0n) return;

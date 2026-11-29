@@ -37,9 +37,13 @@ and `docs/SPEC-draft1.md` the first technical draft it was merged with.
   Heredocs with backticks break the shell tool: write files with the Write tool.
 
 ## Chain facts
-- Solana mainnet. Pump.fun creator fee: 0.30% on the curve, 0.95% on PumpSwap at low cap sliding down
-  (docs: pump.fun/docs/fees); claimed with `collect_creator_fee` / `collect_coin_creator_fee`. Program
-  `6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P`, PumpSwap `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`.
+- Solana mainnet. Launchpad: **Meteora Dynamic Bonding Curve** (program `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`),
+  our own config (Fish, 29 Nov): flat 5% fee in SOL, creator 0% so the partner (treasury) gets Meteora's 80% = 4% of
+  volume; graduation to DAMM v2 (`cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`) at the threshold, 5% pool, LP 100%
+  partner and permanently locked (still earns). Claims: `claimPartnerTradingFee` on the curve, `claimPositionFee` on
+  the locked position (keeper/src/claim.mjs). Vault owners to exclude: DBC `FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM`,
+  DAMM v2 `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC` (the keeper adds both). Moved off pump.fun on 29 Nov: its
+  SOL pairs are fixed at 0.3%/0.95% and custom pairs cap at 1% and don't pay in SOL.
 - drand evmnet: genesis 1727521075, period 3 s, relays api.drand.sh / api2 / api3 / drand.cloudflare.com.
 - Memo program `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`.
 

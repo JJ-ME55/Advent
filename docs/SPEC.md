@@ -22,13 +22,15 @@ Box per day rewards holders who finish the North Pole village game, the same way
 
 ## 3. Launchpad and fees
 
-**pump.fun, SOL pair, creator fee wallet = the Advent treasury.** Creator fee 0.30% of every curve trade, 0.95% on
-PumpSwap at low cap (sliding to 0.30% by $10M). Claimed hourly by the keeper. No capital needed.
-
-Fish's 3.5% isn't reachable on pump.fun or StonkFun (both cap the creator around 1%; their holder-reward modes pay
-every holder pro-rata from *their* wallet, so they can't fund a draw). The way to 3.5% is our own Token-2022 coin
-with a transfer fee and a Raydium pool we seed (2–5 SOL): fees land in our wallet natively. That's a different,
-bigger launch; v1 is pump.fun with prizes scaled to the real fee. Decision 1 below.
+**Meteora Dynamic Bonding Curve (DBC), SOL pair, our own config, partner (fee claimer) = the Advent treasury**
+(Fish, 29 Nov; pump.fun dropped: SOL pairs fixed at 0.3%/0.95%, custom pairs cap at 1% and don't pay in SOL).
+Flat **5% fee on every trade, taken in SOL** from the first trade; Meteora keeps 20% of it, the creator share is 0,
+so **4% of volume reaches the treasury**. At the migration threshold Meteora's migrator moves the pool to DAMM v2 with
+the same 5% fee in SOL; 100% of the LP is the partner's and permanently locked, and that locked position keeps earning
+the pool's fee (Meteora again 20%). The keeper claims both hourly (`keeper/src/claim.mjs`). 1B supply, 6 decimals,
+immutable metadata, no vesting, no leftover. Threshold and share of supply at migration: ours to set in the config
+(`scripts/meteora.mjs config --threshold --percent`; pump.fun's are ~85 SOL / ~20%). Rehearsed end to end on devnet
+(`keeper/test/meteora-devnet.mjs`). No capital needed beyond rent (~0.05 SOL).
 
 **Split of every claim:** 70% today's door · 10% Christmas door · 10% Bonus Box · 10% team.
 (Fish: 3% rewards / 0.5% team of 3.5% ≈ 86/14. With 1% in, 10% team is ~0.1% of volume; the 10% burn from draft 1
@@ -40,7 +42,7 @@ Same rule as Tombola, ported:
 - balance ≥ **MIN** (start: 100,000 of the 1B supply = 0.01%), held ≥ **30 min** before the snapshot;
 - weight = balance × multiplier, 1× at 30 min rising to 3× at 72 h; any outgoing transfer resets the hold clock;
   an inbound into an empty wallet starts it;
-- excluded and published with every snapshot: pump's bonding curve, the PumpSwap pool, the treasury and its
+- excluded and published with every snapshot: the Meteora vault authorities (DBC curve, DAMM v2 pool), the treasury and its
   sub-wallets, the team wallets, the burn address. Fixed before door 1, never changed.
 - "Eligible holders" = wallets with weight > 0 at the snapshot. That number drives the winner count.
 

@@ -74,6 +74,9 @@ export async function signatureStatus(conns, signature, lastValidBlockHeight = n
   });
 }
 
+/** Any prepared transaction (an SDK's), signed by `signers`, with the same never-resend guarantee. */
+export const sendTransaction = (conns, tx, signers, opts = {}) => sendAndConfirm(conns, tx, signers, opts);
+
 /** A memo-only transaction from `signer`: the door's commitment. */
 export function sendMemo(conns, signer, text) {
   return sendAndConfirm(conns, new Transaction().add(memoInstruction(text, signer.publicKey)), [signer]);

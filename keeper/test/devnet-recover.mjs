@@ -1,7 +1,7 @@
 // Devnet only (run from keeper/): pulls the rehearsal's leftover SOL from the door and bonus wallets back into the treasury and asks the
 // faucet for more. Prints balances, never keys.  node test/devnet-recover.mjs
 import { LAMPORTS_PER_SOL, SystemProgram, Transaction } from "@solana/web3.js";
-import { connections, withRpc, loadKeypair, balanceOf } from "./src/solana.mjs";
+import { connections, withRpc, loadKeypair, balanceOf } from "../src/solana.mjs";
 process.env.RPC_URL = "https://api.devnet.solana.com";
 const conns = connections();
 const treasury = loadKeypair("../keys/treasury.json");
