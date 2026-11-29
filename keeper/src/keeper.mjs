@@ -128,9 +128,9 @@ async function pourXmas(id, s, now) {
 
 async function doors() {
   const now = chain.now();
-  const d = nextDoor(now - 3600) ?? LAST_DOOR; // the door whose window we're in or just past
+  const d = nextDoor(now) ?? LAST_DOOR + 1; // the next door to open; the two before it may still need settling
   if (!xmasKey && now > doorTime(LAST_DOOR) - 86400 && now < snapshotTime(LAST_DOOR) && (await balanceOf(conns, xmas)) > 0n) await alert("xmas-soon", `door ${LAST_DOOR} is within a day: move XMAS_WALLET's balance to the door wallet ${door.publicKey.toBase58()} before ${new Date(snapshotTime(LAST_DOOR) * 1000).toISOString()}, or set XMAS_KEYPAIR`, 3600);
-  for (const id of [d - 1, d]) {
+  for (const id of [d - 2, d - 1, d]) {
     if (id < Number(process.env.FIRST_DOOR ?? 1) || id > LAST_DOOR) continue;
     const s = (state.doors[id] ??= {});
     if (!s.committed && isSnapshotDue(id, now)) {
