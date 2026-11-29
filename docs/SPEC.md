@@ -67,6 +67,15 @@ Same rule as Tombola, ported:
   pot** (door prizes into the door pot, Bonus Box prizes into door 25's Bonus Box), still in the same wallet.
 - **Door 25** draws the door wallet plus the Christmas wallet: at 17:50 on 25 Dec the keeper pours `XMAS_WALLET` into
   the door wallet (if it holds `XMAS_KEYPAIR`; otherwise it alerts JJ a day ahead to move it by hand) and snapshots.
+  The pour leaves the Christmas wallet at exactly 0 (balance less the 5000-lamport fee; any dust under the rent minimum
+  would be refused and stall the door).
+- **Doors 24 and 25 can't roll over**: door 24's window closes at 18:00 on 25 Dec, after door 25's 17:50 snapshot, so
+  its unclaimed prizes are still reserved then; door 25's own unclaimed prizes have no later door. Both stay in the
+  door/bonus wallets, nothing draws them, and what happens to them is JJ's call after 26 Dec 18:00 UTC (the site only
+  promises the roll-over for doors 1 to 23). **Decision open.**
+- **A payout is never sent twice**: the claim transaction is signed once and its signature recorded before the send;
+  if the RPC can't confirm it the API answers 202 and later asks the chain (confirmed → claimed, expired → claim again)
+  rather than re-signing.
 - **Verify:** `verify-door.mjs d` and the site's Verify rebuild the list from the chain, check the hash against the
   commit memo and the memo's time against the round, check drand's signature from three relays, recompute the
   winners and find their payout transactions.

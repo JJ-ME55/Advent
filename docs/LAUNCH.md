@@ -44,4 +44,8 @@ payouts from the hot wallets.
   25's pot (`rolling` in `GET /pot`).
 - **Door 25 (25 Dec, 17:50 UTC):** the Christmas wallet must be in the door wallet before the snapshot. Either give the
   box `XMAS_KEYPAIR` (then it does it itself and logs `xmas(... lamports) -> door wallet`) or send it by hand; the keeper
-  alerts from 24 h before if the wallet is still full and it has no key.
+  alerts from 24 h before if the wallet is still full and it has no key. Rehearsed on devnet with `node test/pour-devnet.mjs`
+  (the wallet ends at exactly 0).
+- **Doors 24 and 25:** their unclaimed prizes never roll (door 24's window closes after door 25's snapshot; door 25 has no
+  successor). They stay in the door/bonus wallets; `GET /pot` shows them under `rolling` after 26/27 Dec 18:00. JJ decides
+  what to do with them (nothing in the keeper moves them).

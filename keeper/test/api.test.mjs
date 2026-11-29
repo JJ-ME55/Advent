@@ -63,16 +63,16 @@ test("GET /winners/:d names nobody who hasn't opened, but gives Verify everythin
   assert.deepEqual(api.routes["GET /winners/:d"]({ d: "2" })[0], 404);
 });
 
-test("opening a door needs a fresh signed nonce; an old door opens; the answer is private to the wallet", () => {
+test("opening a door needs a fresh signed nonce; an old door opens; the answer is private to the wallet", async () => {
   const open = api.routes["POST /door/:d/open"];
-  assert.equal(open({ d: "1" }, {})[0], 401);
+  assert.equal((await open({ d: "1" }, {}))[0], 401);
   const { nonce } = api.routes["GET /nonce/:wallet"]({ wallet });
-  assert.equal(open({ d: "1" }, { wallet, nonce, signature: sign("wrong") })[0], 401);
+  assert.equal((await open({ d: "1" }, { wallet, nonce, signature: sign("wrong") }))[0], 401);
   const body = signed("open-1");
-  const r = open({ d: "1" }, body);
+  const r = await open({ d: "1" }, body);
   assert.deepEqual(r, { ok: true, door: 1, wallet, inDrum: true, won: true, k: 1, lamports: "70", claimed: false, claimSignature: null, claimedAt: null, claimBy: null, expired: false });
-  assert.equal(open({ d: "1" }, body)[0], 401, "a nonce is single-use");
-  assert.equal(open({ d: "2" }, signed("open-2"))[0], 409, "door 2 is still to come");
+  assert.equal((await open({ d: "1" }, body))[0], 401, "a nonce is single-use");
+  assert.equal((await open({ d: "2" }, signed("open-2")))[0], 409, "door 2 is still to come");
   assert.equal(api.routes["GET /winners/:d"]({ d: "1" }).winners.length, 1, "now that they've opened, they're listed");
   assert.equal(api.routes["GET /winners/:d"]({ d: "1" }).winners[0].account, wallet);
   assert.equal(api.routes["GET /winners/:d"]({ d: "1" }).winners[0].claimed, false);
@@ -97,9 +97,9 @@ test("claiming pays once from the right wallet; a second claim gets 409; a non-w
   assert.equal((await claim({ d: "2" }, signed("claim-2")))[0], 409, "not settled");
   // the claim is recorded where the keeper will publish it
   assert.ok(readFileSync(process.env.CLAIMS_FILE, "utf8").includes("tx1"));
-  assert.equal(api.routes["POST /door/:d/open"]({ d: "1" }, signed("open-1")).claimSignature, "tx1");
+  assert.equal((await api.routes["POST /door/:d/open"]({ d: "1" }, signed("open-1"))).claimSignature, "tx1");
   // the bonus box: open, then claim from the bonus wallet
-  const bo = api.routes["POST /bonus/:d/open"]({ d: "1" }, signed("bonus-1"));
+  const bo = await api.routes["POST /bonus/:d/open"]({ d: "1" }, signed("bonus-1"));
   assert.equal(bo.won, true); assert.equal(bo.lamports, "9");
   const [c4, b4] = await api.routes["POST /bonus/:d/claim"]({ d: "1" }, signed("bonus-claim-1"));
   assert.equal(c4, 200); assert.equal(b4.lamports, "9"); assert.equal(sent[1].kind, "bonus");

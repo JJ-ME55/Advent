@@ -15,7 +15,7 @@ import { replay, buildList, weightFor, MIN_BALANCE, ELIGIBLE_AFTER } from "./dru
 import { doorTime, snapshotTime, nextDoor, LAST_DOOR } from "./doors.mjs";
 import { createVillage, FIRST_VILLAGE_DOOR, COINS as VILLAGE_COINS, JOB_COINS } from "./village.mjs";
 import { createClaims } from "./claims.mjs";
-import { connections, loadKeypair, sendSol } from "./solana.mjs";
+import { connections, loadKeypair, sendSol, signatureStatus } from "./solana.mjs";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const DRAWS_DIR = process.env.DRAWS_DIR ?? "draws";
@@ -70,12 +70,13 @@ const village = createVillage({ stateFile: process.env.VILLAGE_STATE_FILE ?? "st
 village.firstDoor = FIRST_VILLAGE_DOOR;
 
 // prizes are paid on claim, from the door wallet (doors) or the bonus wallet (Bonus Boxes), when the keys are here
-let payer = null;
+let payer = null, status = null;
 if (process.env.DOOR_KEYPAIR && process.env.BONUS_KEYPAIR) {
   const conns = connections(), keys = { door: loadKeypair(process.env.DOOR_KEYPAIR), bonus: loadKeypair(process.env.BONUS_KEYPAIR) };
-  payer = (kind, to, lamports, memo) => sendSol(conns, keys[kind], to, lamports, memo);
+  payer = (kind, to, lamports, memo, onSigned) => sendSol(conns, keys[kind], to, lamports, memo, { onSigned });
+  status = (signature, lastValidBlockHeight) => signatureStatus(conns, signature, lastValidBlockHeight);
 }
-const claims = createClaims({ file: CLAIMS_FILE, resultsDir: RESULTS_DIR, pay: payer, now, log });
+const claims = createClaims({ file: CLAIMS_FILE, resultsDir: RESULTS_DIR, pay: payer, status, now, log });
 const settling = (n) => [409, { ok: false, error: now() >= doorTime(n) ? "this door is still settling, try again in a moment" : "this door hasn't opened yet", status: now() >= doorTime(n) ? "due" : "locked", opensAt: doorTime(n) }];
 
 const routes = {
@@ -96,16 +97,18 @@ const routes = {
   "GET /eligible/:wallet": ({ wallet }) => eligibility(wallet),
   "GET /nonce/:wallet": ({ wallet }) => { const nonce = randomBytes(16).toString("hex"); nonces.set(wallet, { nonce, at: now() }); return { wallet, nonce, expiresIn: 300, formats: { open: `ADVENT open-<d> ${wallet} ${nonce}`, claim: `ADVENT claim-<d> ${wallet} ${nonce}`, bonusOpen: `ADVENT bonus-<d> ${wallet} ${nonce}`, bonusClaim: `ADVENT bonus-claim-<d> ${wallet} ${nonce}`, village: `ADVENT village ${wallet} ${nonce}` } }; },
   // opening: any settled door, any day; the answer is for this wallet only
-  "POST /door/:d/open": ({ d }, body) => {
+  "POST /door/:d/open": async ({ d }, body) => {
     const v = verifySigned(body, `open-${d}`); if (v.error) return [401, { ok: false, ...v }];
-    const n = Number(d), r = claims.open("door", n, v.wallet); if (!r) return settling(n);
+    const n = Number(d); await claims.reconcile("door", n, v.wallet);
+    const r = claims.open("door", n, v.wallet); if (!r) return settling(n);
     const inDrum = door(n)?.rows?.some((x) => x.account === v.wallet) ?? false;
     return { ok: true, door: n, wallet: v.wallet, inDrum, ...r };
   },
   "POST /door/:d/claim": async ({ d }, body) => { const v = verifySigned(body, `claim-${d}`); if (v.error) return [401, { ok: false, ...v }]; return claims.claim("door", Number(d), v.wallet); },
-  "POST /bonus/:d/open": ({ d }, body) => {
+  "POST /bonus/:d/open": async ({ d }, body) => {
     const v = verifySigned(body, `bonus-${d}`); if (v.error) return [401, { ok: false, ...v }];
-    const n = Number(d), entered = village.entrantsOf(n).includes(v.wallet), r = claims.open("bonus", n, v.wallet);
+    const n = Number(d); await claims.reconcile("bonus", n, v.wallet);
+    const entered = village.entrantsOf(n).includes(v.wallet), r = claims.open("bonus", n, v.wallet);
     if (!r) return [409, { ok: false, error: "the box opens with the door", drawAt: doorTime(n), entered }];
     return { ok: true, door: n, wallet: v.wallet, entered, inDrum: entered, ...r, entrants: village.entrantsOf(n).length };
   },

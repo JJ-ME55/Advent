@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClaims, availablePot } from "../src/claims.mjs";
+import { createClaims, availablePot, STALE_PENDING_SECONDS } from "../src/claims.mjs";
 import { doorTime } from "../src/doors.mjs";
 
-function setup({ pay, deadlineSeconds = null, now } = {}) {
+function setup({ pay, status, deadlineSeconds = null, now } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "advent-claims-"));
   const results = join(dir, "results"); mkdirSync(results);
   writeFileSync(join(results, "door-3.json"), JSON.stringify({ door: 3, hash: "h", round: "9", seed: "s", signature: "sig",
     winners: [{ k: 1, account: "alice", lamports: "700", memo: "ADVENT door door=3 winner=1/2 hash=h" }, { k: 2, account: "bob", lamports: "300", memo: "ADVENT door door=3 winner=2/2 hash=h" }],
     bonus: [{ k: 1, account: "carol", lamports: "50", memo: "ADVENT bonus door=3 winner=1/1 hash=h" }] }));
   const sent = [];
-  const claims = createClaims({ file: join(dir, "claims.json"), resultsDir: results, deadlineSeconds, now: now ?? (() => doorTime(3) + 60),
+  const claims = createClaims({ file: join(dir, "claims.json"), resultsDir: results, deadlineSeconds, status, now: now ?? (() => doorTime(3) + 60),
     pay: pay === undefined ? async (kind, to, lamports, memo) => { sent.push({ kind, to, lamports, memo }); return { signature: `tx${sent.length}` }; } : pay });
   return { claims, sent, dir, results };
 }
@@ -66,6 +66,45 @@ test("a non-winner, an unsettled door and a failed send", async () => {
   void sent;
   const { claims: none } = setup({ pay: null });
   assert.equal((await none.claim("door", 3, "alice"))[0], 503);
+});
+
+test("a payment that went out unconfirmed is never sent again: it is settled from the chain", async () => {
+  // the send signs, goes out, then can't be confirmed (RPC timeout): the API answers 202 and keeps the mark
+  let sends = 0, chain = "pending";
+  const lost = async (kind, to, lamports, memo, onSigned) => { sends++; await onSigned("sig-lost", 1234); const e = new Error("block height exceeded"); e.signature = "sig-lost"; e.lastValidBlockHeight = 1234; throw e; };
+  const { claims } = setup({ pay: lost, status: async (sig, lvbh) => { assert.equal(sig, "sig-lost"); assert.equal(lvbh, 1234); return chain; } });
+  const [c1, b1] = await claims.claim("door", 3, "alice");
+  assert.equal(c1, 202); assert.equal(b1.pending, true); assert.equal(b1.signature, "sig-lost"); assert.equal(sends, 1);
+  assert.deepEqual(claims.state.door[3].alice.sent.signature, "sig-lost");
+  // while the chain says pending: 409, nothing resent
+  const [c2, b2] = await claims.claim("door", 3, "alice");
+  assert.equal(c2, 409); assert.equal(b2.pending, true); assert.equal(b2.signature, "sig-lost"); assert.equal(sends, 1);
+  assert.equal(claims.open("door", 3, "alice").claimed, false);
+  // it landed after all: claimed with that signature, still nothing resent
+  chain = "confirmed";
+  const [c3, b3] = await claims.claim("door", 3, "alice");
+  assert.equal(c3, 409); assert.deepEqual(b3, { claimed: true, signature: "sig-lost", lamports: "700" }); assert.equal(sends, 1);
+  assert.equal(claims.open("door", 3, "alice").claimSignature, "sig-lost");
+  assert.equal(claims.publicView("door", 3).claimedCount, 1);
+  // bob's goes out and dies for good (blockhash expired unseen): the mark clears and he can claim again
+  chain = "failed";
+  assert.equal((await claims.claim("door", 3, "bob"))[0], 202); assert.equal(sends, 2);
+  const r = await claims.reconcile("door", 3, "bob");
+  assert.equal(r.pending, null); assert.equal(r.sent, null); assert.equal(r.signature, undefined);
+  assert.equal((await claims.claim("door", 3, "bob"))[0], 202, "a fresh send"); assert.equal(sends, 3);
+});
+
+test("after a restart, a mark with nothing signed is cleared once it is stale; one with a signature waits for the chain", async () => {
+  let t = doorTime(3) + 60;
+  const { claims, sent } = setup({ now: () => t, status: async () => "pending" });
+  // a crash before the send left a bare mark
+  claims.state.door[3] = { alice: { openedAt: t - 5, pending: t - 5 }, bob: { openedAt: t - 5, pending: t - 5, sent: { signature: "sig-x", lastValidBlockHeight: 9, at: t - 5 } } };
+  assert.equal((await claims.claim("door", 3, "alice"))[0], 409, "too fresh to be sure it was never sent");
+  t += STALE_PENDING_SECONDS + 1;
+  assert.equal((await claims.claim("door", 3, "alice"))[0], 200, "stale mark cleared, paid");
+  assert.equal(sent.length, 1);
+  assert.equal((await claims.claim("door", 3, "bob"))[0], 409, "a signed send is never given up on by age alone");
+  assert.equal(sent.length, 1);
 });
 
 test("the claim deadline is off by default and enforced when set", async () => {

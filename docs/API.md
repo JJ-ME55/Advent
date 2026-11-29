@@ -39,7 +39,7 @@ every user-facing text.
 | `POST /village/session` | `ADVENT village <wallet> <nonce>` | Starts or resumes a village run (below). |
 
 Flow on the site: open → if `won`, show "Claim X SOL" → claim → show the tx. If `claimed` is already true on open,
-show the tx instead of the button. A claim after `claimBy` gets 410 `{ ok: false, error, closedAt }`; the prize rolls into door 25's pot (Bonus Box prizes into door 25's Bonus Box).
+show the tx instead of the button. A claim after `claimBy` gets 410 `{ ok: false, error, closedAt }`; the prize rolls into door 25's pot (Bonus Box prizes into door 25's Bonus Box) — for doors 1 to 23; doors 24 and 25 have no later door, their unclaimed prizes stay put. A claim whose transaction went out but couldn't be confirmed in time (RPC blip) gets **202** `{ ok: true, claimed: false, pending: true, signature, error }`: show "payment sent, confirming…" and open the door again in a minute; the server checks the chain and never sends twice. A 409 with `pending: true` means the same for a click during the send.
 
 ## The village (Bonus Box)
 

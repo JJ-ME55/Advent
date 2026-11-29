@@ -16,7 +16,7 @@
 // (json array per door, written by the API), ALERT_WEBHOOK, ONCE=1.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { connections, loadKeypair, balanceOf, sendSol, sendMemo, heliusDeltas, rpcDeltas, PublicKey, LAMPORTS_PER_SOL } from "./solana.mjs";
+import { connections, loadKeypair, balanceOf, sendSol, sendMemo, signatureStatus, heliusDeltas, rpcDeltas, PublicKey, LAMPORTS_PER_SOL, TX_FEE_LAMPORTS } from "./solana.mjs";
 import { snapshot, commit, settle } from "./draw.mjs";
 import { replay, buildList } from "./drum.mjs";
 import { nextDoor, isSnapshotDue, isSettleDue, doorTime, doorRoundTime, snapshotTime, LAST_DOOR } from "./doors.mjs";
@@ -112,12 +112,22 @@ async function pots(id) {
 
 /** Door 25: the Christmas wallet goes into the door wallet just before the snapshot, so the last pot is door + xmas (+ rolled-over prizes). */
 async function pourXmas(id, s, now) {
-  if (id !== LAST_DOOR || s.xmas) return;
+  if (id !== LAST_DOOR) return;
+  if (s.xmas?.unconfirmed) { // a pour went out but we never saw it land (crash, RPC blip): ask the chain, never pour twice blind
+    const st = await signatureStatus(conns, s.xmas.signature, s.xmas.lastValidBlockHeight ?? null);
+    if (st === "pending") { log(`xmas pour ${s.xmas.signature} still unconfirmed`); return; }
+    if (st === "confirmed") { delete s.xmas.unconfirmed; save(); log(`xmas pour ${s.xmas.signature} confirmed`); return; }
+    log(`xmas pour ${s.xmas.signature} never landed; pouring again`); delete s.xmas; save();
+  }
+  if (s.xmas) return;
   const bal = await balanceOf(conns, xmas);
   if (xmasKey) {
-    const amt = bal - 10_000n; // the transfer fee and a little dust
+    // keep back exactly the fee: the wallet ends at 0. Anything left between 0 and the rent-exempt minimum is refused
+    // (InsufficientFundsForRent), which would stall door 25.
+    const amt = bal - TX_FEE_LAMPORTS;
     if (amt <= 0n) { s.xmas = { lamports: "0" }; save(); return; }
-    const r = await sendSol(conns, xmasKey, door.publicKey, amt, `ADVENT xmas pot -> door ${id}`);
+    const memo = `ADVENT xmas pot -> door ${id}`;
+    const r = await sendSol(conns, xmasKey, door.publicKey, amt, memo, { onSigned: (signature, lastValidBlockHeight) => { s.xmas = { lamports: amt.toString(), signature, lastValidBlockHeight, unconfirmed: true }; save(); } });
     log(`xmas(${amt} lamports) -> door wallet tx ${r.signature}`);
     s.xmas = { lamports: amt.toString(), signature: r.signature }; save();
   } else if (bal > 0n) {

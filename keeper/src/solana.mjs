@@ -2,9 +2,12 @@
 // balance history from Helius (per-transaction net deltas per owner, which is what the drum replays).
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
+import bs58 from "bs58";
 
 export { LAMPORTS_PER_SOL, PublicKey, Keypair };
 export const MEMO_PROGRAM = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
+/** The fee of a one-signer transaction (no priority fee is set): what a wallet being emptied must keep back. */
+export const TX_FEE_LAMPORTS = 5_000n;
 
 /** RPC_URL may list several endpoints, comma-separated; each call tries them in order. */
 export function rpcs(env = process.env) {
@@ -27,15 +30,47 @@ export function loadKeypair(path = process.env.KEYPAIR_FILE) {
 
 export const memoInstruction = (text, signer) => new TransactionInstruction({ keys: signer ? [{ pubkey: signer, isSigner: true, isWritable: false }] : [], programId: MEMO_PROGRAM, data: Buffer.from(text, "utf8") });
 
-async function sendAndConfirm(conns, tx, signers) {
+/**
+ * Signs ONCE and sends the same bytes; the other endpoints are only ever given the identical signed transaction
+ * (same signature, so a repeat is a no-op) or asked to confirm it. Nothing is re-signed with a fresh blockhash, so a
+ * payout cannot land twice. `onSigned(signature, lastValidBlockHeight)` runs before the send, to persist the
+ * signature: a crash after the send must not pay again. A send that went out but couldn't be confirmed throws an
+ * error carrying `.signature` and `.lastValidBlockHeight`: settle it with signatureStatus(), never by resending.
+ */
+async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
+  let sent = null, last;
+  for (const c of conns) {
+    try {
+      if (!sent) {
+        const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash("confirmed");
+        tx.recentBlockhash = blockhash; tx.feePayer = signers[0].publicKey;
+        tx.sign(...signers);
+        sent = { raw: tx.serialize(), signature: bs58.encode(tx.signature), blockhash, lastValidBlockHeight };
+        if (onSigned) await onSigned(sent.signature, sent.lastValidBlockHeight);
+      }
+      await c.sendRawTransaction(sent.raw, { skipPreflight: false, maxRetries: 3 });
+      await c.confirmTransaction({ signature: sent.signature, blockhash: sent.blockhash, lastValidBlockHeight: sent.lastValidBlockHeight }, "confirmed");
+      const t = await c.getTransaction(sent.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      return { signature: sent.signature, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
+    } catch (e) {
+      if (/simulation failed/i.test(e.message)) throw e; // preflight refused it: nothing went out, and no endpoint will take it
+      last = e;
+    }
+  }
+  if (sent) { const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}`); e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e; }
+  throw last ?? new Error("no RPC endpoints");
+}
+
+/**
+ * Where a sent transaction stands: "confirmed", "failed" (it errored on chain, or its blockhash expired before it
+ * landed, so it never will) or "pending" (not seen yet and its blockhash is still valid).
+ */
+export async function signatureStatus(conns, signature, lastValidBlockHeight = null) {
   return withRpc(conns, async (c) => {
-    const { blockhash, lastValidBlockHeight } = await c.getLatestBlockhash("confirmed");
-    tx.recentBlockhash = blockhash; tx.feePayer = signers[0].publicKey;
-    tx.sign(...signers);
-    const sig = await c.sendRawTransaction(tx.serialize(), { skipPreflight: false, maxRetries: 3 });
-    await c.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
-    const t = await c.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-    return { signature: sig, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
+    const st = (await c.getSignatureStatuses([signature], { searchTransactionHistory: true })).value?.[0];
+    if (st) return st.err ? "failed" : st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized" ? "confirmed" : "pending";
+    if (lastValidBlockHeight !== null && (await c.getBlockHeight("confirmed")) > lastValidBlockHeight) return "failed";
+    return "pending";
   });
 }
 
@@ -44,12 +79,12 @@ export function sendMemo(conns, signer, text) {
   return sendAndConfirm(conns, new Transaction().add(memoInstruction(text, signer.publicKey)), [signer]);
 }
 
-/** A SOL transfer with a memo: a payout. */
-export function sendSol(conns, signer, to, lamports, memo) {
+/** A SOL transfer with a memo: a payout. `opts.onSigned(signature, lastValidBlockHeight)` runs before the send. */
+export function sendSol(conns, signer, to, lamports, memo, opts = {}) {
   const tx = new Transaction()
     .add(SystemProgram.transfer({ fromPubkey: signer.publicKey, toPubkey: new PublicKey(to), lamports: BigInt(lamports) }))
     .add(memoInstruction(memo, signer.publicKey));
-  return sendAndConfirm(conns, tx, [signer]);
+  return sendAndConfirm(conns, tx, [signer], opts);
 }
 
 export const balanceOf = (conns, pubkey) => withRpc(conns, (c) => c.getBalance(new PublicKey(pubkey), "confirmed")).then(BigInt);
