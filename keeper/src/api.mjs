@@ -79,7 +79,7 @@ const claims = createClaims({ file: CLAIMS_FILE, resultsDir: RESULTS_DIR, pay: p
 const settling = (n) => [409, { ok: false, error: now() >= doorTime(n) ? "this door is still settling, try again in a moment" : "this door hasn't opened yet", status: now() >= doorTime(n) ? "due" : "locked", opensAt: doorTime(n) }];
 
 const routes = {
-  "GET /pot": () => { const s = snapshot(); return { at: s.at, pots: s.pots, claimed: s.claimed, nextDoor: s.nextDoor, nextDoorAt: s.nextDoorAt, totalPaid: Object.values(s.doors ?? {}).reduce((a, d) => a + BigInt(d.door?.claimedLamports ?? 0) + BigInt(d.bonus?.claimedLamports ?? 0), 0n).toString(), totalWon: Object.values(s.doors ?? {}).reduce((a, d) => a + BigInt(d.door?.totalLamports ?? 0) + BigInt(d.bonus?.totalLamports ?? 0), 0n).toString(), wallets: s.wallets }; },
+  "GET /pot": () => { const s = snapshot(); return { at: s.at, pots: s.pots, reserved: s.reserved ?? null, rolling: s.rolling ?? null, claimDeadlineSeconds: s.claimDeadlineSeconds ?? null, lastDoor: s.lastDoor ?? null, claimed: s.claimed, nextDoor: s.nextDoor, nextDoorAt: s.nextDoorAt, totalPaid: Object.values(s.doors ?? {}).reduce((a, d) => a + BigInt(d.door?.claimedLamports ?? 0) + BigInt(d.bonus?.claimedLamports ?? 0), 0n).toString(), totalWon: Object.values(s.doors ?? {}).reduce((a, d) => a + BigInt(d.door?.totalLamports ?? 0) + BigInt(d.bonus?.totalLamports ?? 0), 0n).toString(), wallets: s.wallets }; },
   "GET /door/:d": ({ d }) => {
     const n = Number(d); if (!(n >= -5 && n <= LAST_DOOR)) return [404, { error: "no such door" }];
     const doc = door(n), t = now();

@@ -14,7 +14,7 @@ every user-facing text.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /pot` | `{ at, pots: { treasury, door, xmas, bonus }, claimed, totalWon, totalPaid, nextDoor, nextDoorAt, wallets }` — `pots.door` is today's prize so far (door wallet minus gas reserve, including prizes not yet claimed); `totalWon` every prize drawn, `totalPaid` what has been claimed. |
+| `GET /pot` | `{ at, pots: { treasury, door, xmas, bonus }, reserved: { door, bonus }, rolling: { door, bonus }, claimDeadlineSeconds, lastDoor, claimed, totalWon, totalPaid, nextDoor, nextDoorAt, wallets }` — `pots.door` is what the next door can draw (door wallet minus gas, minus `reserved.door`: prizes earlier winners can still claim, minus `rolling.door`: prizes whose 24 h window closed, which door 25 draws); `pots.xmas` the Christmas wallet, poured into door 25; `totalWon` every prize drawn, `totalPaid` what has been claimed. |
 | `GET /door/:d` | `{ door, status, opensAt, snapshotAt, secondsToOpen, winnerCount, eligible, pot, commit: { signature, blockTime, hash }, round }` — `status` is `locked` (future), `locked-in` (snapshot taken, commit on chain, countdown running), `due` (past time, not yet settled: drand/keeper late), `open` (drawn; holders can open and claim). |
 | `GET /winners/:d` | `{ door, hash, round, seed, signature, commit, pot, eligible, winnerCount, totalLamports, openedCount, claimedCount, claimedLamports, unclaimedLamports, winners: [{ k, account, lamports, opened, claimed, claimSignature }], bonus: { winnerCount, …, winners: [...] } }` — **no spoilers:** `winners` holds only the winners who have opened or claimed (k = 1 is the grand). Counts and totals cover everyone. `seed`, `signature` (drand) and `commit` are what Verify needs; 404 until settled. |
 | `GET /eligible/:wallet` | `{ wallet, holder, inDrum, balance, holdStart, heldSeconds, tickets, totalTickets, odds, reason }` — `inDrum` = on Santa's Nice List (the field name stays); odds is a fraction (0.0137 = 1.37%); `reason` says why not. Computed live from the published balance history at "now". |
@@ -32,14 +32,14 @@ every user-facing text.
 
 | Write | Message | Answer |
 |---|---|---|
-| `POST /door/:d/open` | `ADVENT open-<d> <wallet> <nonce>` | `{ ok: true, door, wallet, inDrum, won, k, lamports, claimed, claimSignature, claimedAt }` for **any settled door, any day** (missed a day? open it later). 409 `{ ok: false, error, status, opensAt }` while the door is locked or still settling. Opening is remembered: from then on the wallet appears in `GET /winners/:d`. |
+| `POST /door/:d/open` | `ADVENT open-<d> <wallet> <nonce>` | `{ ok: true, door, wallet, inDrum, won, k, lamports, claimed, claimSignature, claimedAt, claimBy, expired }` for **any settled door, any day** (missed a day? open it later; `claimBy` is the unix time the claim window closes, 24 h after the door, and `expired` is true for a prize that was won but not claimed in time: it has gone into door 25's pot). 409 `{ ok: false, error, status, opensAt }` while the door is locked or still settling. Opening is remembered: from then on the wallet appears in `GET /winners/:d`. |
 | `POST /door/:d/claim` | `ADVENT claim-<d> <wallet> <nonce>` | Pays the prize from the door wallet, once, memo `ADVENT door door=d winner=k/n hash=…`. 200 `{ ok: true, claimed: true, lamports, signature }`; 409 `{ claimed: true, signature, lamports }` if already claimed (the earlier tx); 409 `{ ok: false, pending: true }` if a claim is mid-flight (two quick clicks never pay twice); 403 not a winner; 409 not settled; 410 past the claim deadline when one is configured; 502 the send failed (try again); 503 claims not enabled on this server. |
 | `POST /bonus/:d/open` | `ADVENT bonus-<d> <wallet> <nonce>` | Same as the door, for the Bonus Box: `{ ok: true, door, wallet, entered, inDrum, won, k, lamports, claimed, claimSignature, entrants }`. 409 `{ error, drawAt, entered }` before the door has opened. |
 | `POST /bonus/:d/claim` | `ADVENT bonus-claim-<d> <wallet> <nonce>` | Same as the door claim, paid from the bonus wallet, memo `ADVENT bonus door=d winner=k/n hash=…`. |
 | `POST /village/session` | `ADVENT village <wallet> <nonce>` | Starts or resumes a village run (below). |
 
 Flow on the site: open → if `won`, show "Claim X SOL" → claim → show the tx. If `claimed` is already true on open,
-show the tx instead of the button. Unclaimed prizes stay where they are; no deadline is set yet.
+show the tx instead of the button. A claim after `claimBy` gets 410 `{ ok: false, error, closedAt }`; the prize rolls into door 25's pot (Bonus Box prizes into door 25's Bonus Box).
 
 ## The village (Bonus Box)
 
@@ -116,7 +116,9 @@ the server uses a 200 m development square (64 spots, six taxi points, twelve do
 fields in a file get those defaults with a warning in the log.
 
 Thresholds (env): `VILLAGE_REVEAL_RADIUS` 25, `VILLAGE_PICKUP_RADIUS` 3, `VILLAGE_BANK_RADIUS` 6, `VILLAGE_JOB_RADIUS` 6,
-`VILLAGE_MAX_SPEED` 22, `VILLAGE_RESPAWN_RADIUS` 8, `VILLAGE_PICKUP_GAP_MS` 700, `VILLAGE_MIN_RUN_SECONDS` 300, `VILLAGE_COINS` 5, `VILLAGE_FIRST_DOOR`.
+`VILLAGE_MAX_SPEED` 22, `VILLAGE_RESPAWN_RADIUS` 8, `VILLAGE_PICKUP_GAP_MS` 700, `VILLAGE_MIN_RUN_SECONDS` 300, `VILLAGE_COINS` 5,
+`VILLAGE_FIRST_DOOR` 2: the first door with a Bonus Box. Door d's run opens when door d−1 opens, so 2 means the village
+opens with Door 1 (1 Dec 18:00 UTC) and the first box is Door 2's; 1 would open it at launch (30 Nov 18:00).
 
 ## Published files (same data, no API)
 

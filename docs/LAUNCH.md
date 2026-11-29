@@ -39,5 +39,9 @@ payouts from the hot wallets.
   settles it; the site's countdown shows the new time.
 - **A wrong list:** the window between commit and round is the time to stop a door. There is no on-chain cancel;
   the keeper simply doesn't settle and the pot stays in the door wallet for the next door. Say so publicly.
-- **Unclaimed prizes** sit in the door/bonus wallets indefinitely (`unclaimedLamports` in `GET /winners/:d`). No
-  rule yet; `CLAIM_DEADLINE_SECONDS` in `.env` when there is one.
+- **Unclaimed prizes** stay in the door/bonus wallets (`unclaimedLamports` in `GET /winners/:d`) and are claimable for
+  24 h (`CLAIM_DEADLINE_SECONDS=86400`); the keeper never counts them in a later pot. After 24 h they roll into door
+  25's pot (`rolling` in `GET /pot`).
+- **Door 25 (25 Dec, 17:50 UTC):** the Christmas wallet must be in the door wallet before the snapshot. Either give the
+  box `XMAS_KEYPAIR` (then it does it itself and logs `xmas(... lamports) -> door wallet`) or send it by hand; the keeper
+  alerts from 24 h before if the wallet is still full and it has no key.

@@ -3,6 +3,9 @@
 //      arrived 70/10/10/10 to the door, Christmas, bonus and team wallets (every split is a plain transfer with a memo);
 //   2. snapshot + commit: at a door's snapshot time (door time - 10 min) build the list from the coin's balance
 //      history, publish it to DRAWS_DIR, send the commit memo;
+//      The pot a door draws is the wallet's balance less gas, less prizes still claimable from earlier doors; prizes
+//      whose 24 h claim window closed roll into door 25's pot (claims.mjs availablePot). At door 25's snapshot the
+//      Christmas wallet is emptied into the door wallet first (XMAS_KEYPAIR; without it JJ moves it by hand, alerted);
 //   3. settle: once the door's drand round is out, fix the winners and their prizes (door and bonus box). Nothing is
 //      paid: a winner finds out by opening their door on the site and claims there (api.mjs + claims.mjs). The full
 //      result goes to RESULTS_DIR (private); the published door-<d>.json names a winner only once they've opened;
@@ -16,9 +19,9 @@ import { join } from "node:path";
 import { connections, loadKeypair, balanceOf, sendSol, sendMemo, heliusDeltas, rpcDeltas, PublicKey, LAMPORTS_PER_SOL } from "./solana.mjs";
 import { snapshot, commit, settle } from "./draw.mjs";
 import { replay, buildList } from "./drum.mjs";
-import { nextDoor, isSnapshotDue, isSettleDue, doorTime, doorRoundTime, LAST_DOOR } from "./doors.mjs";
+import { nextDoor, isSnapshotDue, isSettleDue, doorTime, doorRoundTime, snapshotTime, LAST_DOOR } from "./doors.mjs";
 import { claimCreatorFees } from "./claim.mjs";
-import { createClaims } from "./claims.mjs";
+import { createClaims, availablePot, CLAIM_DEADLINE_SECONDS } from "./claims.mjs";
 
 const env = (k, d) => { const v = process.env[k] ?? d; if (v === undefined || v === "") throw new Error(`${k} is required`); return v; };
 const num = (k, d) => Number(process.env[k] ?? d);
@@ -47,7 +50,8 @@ const conns = connections();
 const treasury = loadKeypair(env("TREASURY_KEYPAIR"));
 const door = loadKeypair(env("DOOR_KEYPAIR"));
 const bonus = loadKeypair(env("BONUS_KEYPAIR"));
-const xmas = new PublicKey(env("XMAS_WALLET")), team = new PublicKey(env("TEAM_WALLET"));
+const xmasKey = process.env.XMAS_KEYPAIR ? loadKeypair(process.env.XMAS_KEYPAIR) : null; // optional: lets the keeper pour the Christmas pot into door 25
+const xmas = xmasKey ? xmasKey.publicKey : new PublicKey(env("XMAS_WALLET")), team = new PublicKey(env("TEAM_WALLET"));
 const wallets = { door: door.publicKey, xmas, bonus: bonus.publicKey, team };
 const EXCLUDE = [...new Set([...(process.env.EXCLUDE ?? "").split(",").map((s) => s.trim()).filter(Boolean), treasury.publicKey.toBase58(), door.publicKey.toBase58(), bonus.publicKey.toBase58(), xmas.toBase58(), team.toBase58()])];
 const cfg = { mint: MINT, exclude: EXCLUDE, doorWallet: door.publicKey.toBase58(), reserveLamports: RESERVE, floorLamports: BigInt(Math.round(num("FLOOR_SOL", 0.1) * LAMPORTS_PER_SOL)) };
@@ -96,15 +100,45 @@ async function claimAndSplit() {
   state.split = (BigInt(state.split) + spendable).toString(); save();
 }
 
+/** The two pots door `id` may draw: balances less gas, less what earlier winners can still claim (and, before the last door, less what rolls to it). */
+async function pots(id) {
+  claims.reload(); // the API has been writing claims
+  const t = chain.now();
+  const [db, bb] = await Promise.all([balanceOf(conns, door.publicKey), balanceOf(conns, bonus.publicKey)]);
+  const od = claims.outstanding("door", t), ob = claims.outstanding("bonus", t);
+  const where = { door: id, lastDoor: LAST_DOOR };
+  return { door: availablePot(db, RESERVE, od, where), bonus: availablePot(bb, RESERVE, ob, where), od, ob, db, bb };
+}
+
+/** Door 25: the Christmas wallet goes into the door wallet just before the snapshot, so the last pot is door + xmas (+ rolled-over prizes). */
+async function pourXmas(id, s, now) {
+  if (id !== LAST_DOOR || s.xmas) return;
+  const bal = await balanceOf(conns, xmas);
+  if (xmasKey) {
+    const amt = bal - 10_000n; // the transfer fee and a little dust
+    if (amt <= 0n) { s.xmas = { lamports: "0" }; save(); return; }
+    const r = await sendSol(conns, xmasKey, door.publicKey, amt, `ADVENT xmas pot -> door ${id}`);
+    log(`xmas(${amt} lamports) -> door wallet tx ${r.signature}`);
+    s.xmas = { lamports: amt.toString(), signature: r.signature }; save();
+  } else if (bal > 0n) {
+    await alert("xmas", `door ${id}: XMAS_WALLET still holds ${bal} lamports; send it to the door wallet ${door.publicKey.toBase58()} before the snapshot (or set XMAS_KEYPAIR)`, 900);
+    if (now < snapshotTime(id)) return;
+  }
+}
+
 async function doors() {
   const now = chain.now();
   const d = nextDoor(now - 3600) ?? LAST_DOOR; // the door whose window we're in or just past
+  if (!xmasKey && now > doorTime(LAST_DOOR) - 86400 && now < snapshotTime(LAST_DOOR) && (await balanceOf(conns, xmas)) > 0n) await alert("xmas-soon", `door ${LAST_DOOR} is within a day: move XMAS_WALLET's balance to the door wallet ${door.publicKey.toBase58()} before ${new Date(snapshotTime(LAST_DOOR) * 1000).toISOString()}, or set XMAS_KEYPAIR`, 3600);
   for (const id of [d - 1, d]) {
     if (id < Number(process.env.FIRST_DOOR ?? 1) || id > LAST_DOOR) continue;
     const s = (state.doors[id] ??= {});
     if (!s.committed && isSnapshotDue(id, now)) {
-      const bonusPot = (await balanceOf(conns, bonus.publicKey)) - RESERVE;
-      const snap = await snapshot(chain, cfg, id, { cachedDeltas: deltaCache.slice() });
+      await pourXmas(id, s, now);
+      const p = await pots(id);
+      log(`pot(door ${id}) door wallet ${p.db}: ${p.od.reserved} claimable by earlier winners, ${p.od.rolling} rolling to door ${LAST_DOOR} -> ${p.door} to draw; bonus wallet ${p.bb}: ${p.ob.reserved} claimable, ${p.ob.rolling} rolling -> ${p.bonus}`);
+      const bonusPot = p.bonus;
+      const snap = await snapshot(chain, cfg, id, { cachedDeltas: deltaCache.slice(), potLamports: p.door });
       if (snap.winners === 0) { log(`door ${id}: nothing to draw (pot ${snap.pot}, eligible ${snap.rows.length})`); s.skipped = { pot: snap.pot.toString(), eligible: snap.rows.length }; save(); continue; }
       const c = await commit(chain, snap);
       log(`commit(door ${id}, snapshot ${snap.snapshotTime}, ${snap.rows.length} eligible, total ${snap.totalWeight}, hash ${snap.hash}, round ${snap.round}, ${snap.pot} lamports, ${snap.winners} winners) tx ${c.signature}`);
@@ -144,11 +178,14 @@ async function publish() {
   const [t, dw, xw, bw] = await Promise.all([treasury.publicKey, door.publicKey, xmas, bonus.publicKey].map((a) => balanceOf(conns, a)));
   const now = chain.now();
   const next = nextDoor(now);
+  const od = claims.outstanding("door", now), ob = claims.outstanding("bonus", now);
+  const where = { door: next, lastDoor: LAST_DOOR };
   let eligibleNow = null, totalTicketsNow = null;
   try { const { rows, totalWeight } = buildList(replay(deltaCache, now, { exclude: new Set(EXCLUDE) }), now); eligibleNow = rows.length; totalTicketsNow = totalWeight.toString(); } catch { /* incomplete history: leave null */ }
   const out = {
     at: now, mint: MINT, eligibleNow, totalTicketsNow, wallets: Object.fromEntries(Object.entries(wallets).map(([k, v]) => [k, v.toBase58()])), treasury: treasury.publicKey.toBase58(),
-    pots: { treasury: t.toString(), door: (dw > RESERVE ? dw - RESERVE : 0n).toString(), xmas: xw.toString(), bonus: (bw > RESERVE ? bw - RESERVE : 0n).toString() },
+    pots: { treasury: t.toString(), door: availablePot(dw, RESERVE, od, where).toString(), xmas: xw.toString(), bonus: availablePot(bw, RESERVE, ob, where).toString() },
+    reserved: { door: od.reserved.toString(), bonus: ob.reserved.toString() }, rolling: { door: od.rolling.toString(), bonus: ob.rolling.toString() }, claimDeadlineSeconds: CLAIM_DEADLINE_SECONDS, lastDoor: LAST_DOOR,
     claimed: state.claimed, nextDoor: next, nextDoorAt: next ? doorTime(next) : null, exclude: EXCLUDE,
     doors: Object.fromEntries(Object.entries(state.doors).map(([k, v]) => [k, { committed: !!v.committed, settled: !!v.settled, eligible: v.snapshot?.rows?.length ?? null, pot: v.snapshot?.pot ?? null, ...(v.settled ? { door: claims.publicView("door", Number(k), v.settled), bonus: claims.publicView("bonus", Number(k), v.settled) } : {}) }])),
   };

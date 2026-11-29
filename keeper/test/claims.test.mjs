@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClaims } from "../src/claims.mjs";
+import { createClaims, availablePot } from "../src/claims.mjs";
 import { doorTime } from "../src/doors.mjs";
 
 function setup({ pay, deadlineSeconds = null, now } = {}) {
@@ -21,7 +21,7 @@ function setup({ pay, deadlineSeconds = null, now } = {}) {
 test("opening: nothing until the door settles, then the wallet's own answer only, remembered", () => {
   const { claims } = setup();
   assert.equal(claims.open("door", 4, "alice"), null, "door 4 isn't settled");
-  assert.deepEqual(claims.open("door", 3, "alice"), { won: true, k: 1, lamports: "700", claimed: false, claimSignature: null, claimedAt: null });
+  assert.deepEqual(claims.open("door", 3, "alice"), { won: true, k: 1, lamports: "700", claimed: false, claimSignature: null, claimedAt: null, claimBy: null, expired: false });
   assert.equal(claims.open("door", 3, "zed").won, false);
   assert.equal(claims.open("bonus", 3, "carol").won, true);
   assert.equal(claims.open("bonus", 3, "alice").won, false, "a door winner isn't a box winner");
@@ -93,4 +93,31 @@ test("the public view and the published scrub never name a winner who hasn't ope
   const reader = createClaims({ file: join(dir, "claims.json"), resultsDir: results });
   assert.deepEqual(reader.scrub("door", 3, res.winners), claims.scrub("door", 3, res.winners));
   assert.ok(readFileSync(join(dir, "claims.json"), "utf8").includes("tx1"));
+});
+
+test("unclaimed prizes are reserved while claimable, roll to the last door once the window closes, and the pot excludes them", async () => {
+  const t0 = doorTime(3) + 60, clock = { t: t0 };
+  const { claims, results } = setup({ deadlineSeconds: 86400, now: () => clock.t });
+  // a second settled door, two days earlier: one 100-lamport prize, never claimed, its window long closed
+  writeFileSync(join(results, "door-1.json"), JSON.stringify({ door: 1, winners: [{ k: 1, account: "dan", lamports: "100", memo: "m" }], bonus: [] }));
+  assert.deepEqual(claims.outstanding("door"), { reserved: 1000n, rolling: 100n }, "door 3's 1000 still claimable, door 1's 100 rolled");
+  assert.deepEqual(claims.outstanding("bonus"), { reserved: 50n, rolling: 0n });
+  await claims.claim("door", 3, "alice");
+  assert.deepEqual(claims.outstanding("door"), { reserved: 300n, rolling: 100n }, "alice's 700 is paid out");
+  const o = claims.open("door", 3, "bob");
+  assert.equal(o.claimBy, doorTime(3) + 86400); assert.equal(o.expired, false);
+  // the day passes: bob is late, his 300 rolls too
+  clock.t = doorTime(3) + 86400 + 1;
+  const [c, b] = await claims.claim("door", 3, "bob");
+  assert.equal(c, 410); assert.equal(b.closedAt, doorTime(3) + 86400);
+  assert.equal(claims.open("door", 3, "bob").expired, true);
+  assert.deepEqual(claims.outstanding("door"), { reserved: 0n, rolling: 400n });
+  // what door 4 may draw from a wallet holding 10000 with 50 kept for gas: not the 400 that goes to door 25
+  assert.equal(availablePot(10_000n, 50n, claims.outstanding("door"), { door: 4, lastDoor: 25 }), 9_550n);
+  assert.equal(availablePot(10_000n, 50n, claims.outstanding("door"), { door: 25, lastDoor: 25 }), 9_950n, "door 25 draws the rolled-over prizes");
+  assert.equal(availablePot(10_000n, 50n, { reserved: 1000n, rolling: 100n }, { door: 4, lastDoor: 25 }), 8_850n, "claimable prizes are never promised twice");
+  assert.equal(availablePot(100n, 50n, { reserved: 1000n, rolling: 0n }, { door: 4, lastDoor: 25 }), 0n, "never negative");
+  // no deadline: nothing ever rolls
+  const forever = createClaims({ file: join(results, "..", "c2.json"), resultsDir: results, now: () => clock.t });
+  assert.deepEqual(forever.outstanding("door"), { reserved: 1100n, rolling: 0n }, "its own empty claims file: every prize still owed, none rolling");
 });

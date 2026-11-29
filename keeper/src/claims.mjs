@@ -4,16 +4,26 @@
 // claim once. The keeper reads CLAIMS_FILE to publish only the winners who have opened or claimed.
 //
 // CLAIMS_FILE: { "door": { "<d>": { "<wallet>": { openedAt, pending, claimedAt, lamports, signature } } }, "bonus": {…} }
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { doorTime } from "./doors.mjs";
 
 export const KINDS = ["door", "bonus"];
-/** Seconds after the door opens during which a prize can be claimed; none = forever. Fish and JJ haven't set the rule yet. */
+/** Seconds after the door opens during which a prize can be claimed (the rule: 86400); none = forever. Past it the prize
+ *  rolls into the last door's (Christmas Day's) pot: see outstanding() and availablePot(). */
 export const CLAIM_DEADLINE_SECONDS = process.env.CLAIM_DEADLINE_SECONDS ? Number(process.env.CLAIM_DEADLINE_SECONDS) : null;
 
 const short = (a) => (a && a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-3)}` : a);
 const str = (v) => (typeof v === "bigint" ? v.toString() : v);
+
+/**
+ * The pot a door may promise: the wallet's balance less gas, less every unclaimed prize that can still be claimed
+ * (`reserved`), less the prizes whose claim window has closed (`rolling`), which only the last door may draw.
+ */
+export function availablePot(balance, reserve, { reserved = 0n, rolling = 0n } = {}, { door, lastDoor } = {}) {
+  const a = balance - reserve - reserved - (door === lastDoor ? 0n : rolling);
+  return a > 0n ? a : 0n;
+}
 
 export function readResult(resultsDir, d) {
   try { return JSON.parse(readFileSync(join(resultsDir, `door-${d}.json`), "utf8")); } catch { return null; }
@@ -41,7 +51,8 @@ export function createClaims({ file, resultsDir, pay = null, now = () => Math.fl
       const r = rec(kind, d, wallet);
       if (!r?.openedAt) put(kind, d, wallet, { openedAt: now() });
       const c = rec(kind, d, wallet);
-      return { won: !!win, k: win?.k ?? null, lamports: str(win?.lamports ?? 0n), claimed: !!c?.signature, claimSignature: c?.signature ?? null, claimedAt: c?.claimedAt ?? null };
+      const claimBy = deadlineSeconds !== null ? doorTime(d) + deadlineSeconds : null;
+      return { won: !!win, k: win?.k ?? null, lamports: str(win?.lamports ?? 0n), claimed: !!c?.signature, claimSignature: c?.signature ?? null, claimedAt: c?.claimedAt ?? null, claimBy, expired: !!win && !c?.signature && claimBy !== null && now() > claimBy };
     },
     /**
      * Pay the wallet's prize for door d once. Returns [status, body] like a route. Race-safe: the record is marked
@@ -69,6 +80,23 @@ export function createClaims({ file, resultsDir, pay = null, now = () => Math.fl
         log(`claim(${kind} ${d}, ${short(wallet)}, ${win.lamports} lamports) FAILED ${e.message}`);
         return [502, { ok: false, error: `payment failed: ${e.message}` }];
       }
+    },
+    /**
+     * Unclaimed prize money across every settled door, in lamports: `reserved` can still be claimed (the wallet must
+     * keep it), `rolling` is past its claim window (it goes to the last door's pot). Without a deadline nothing rolls.
+     */
+    outstanding(kind, t = now()) {
+      let reserved = 0n, rolling = 0n;
+      let files = []; try { files = readdirSync(resultsDir); } catch { /* nothing settled */ }
+      for (const f of files) {
+        const m = /^door-(-?\d+)\.json$/.exec(f); if (!m) continue;
+        const d = Number(m[1]);
+        for (const w of list(result(d), kind)) {
+          if (rec(kind, d, w.account)?.signature) continue;
+          if (deadlineSeconds !== null && t > doorTime(d) + deadlineSeconds) rolling += BigInt(w.lamports); else reserved += BigInt(w.lamports);
+        }
+      }
+      return { reserved, rolling };
     },
     /** What may be shown publicly for door d: counts and totals, and only the winners who have opened or claimed. */
     publicView(kind, d, res = result(d)) {

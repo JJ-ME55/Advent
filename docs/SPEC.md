@@ -61,8 +61,12 @@ Same rule as Tombola, ported:
   wallet from the door wallet, once, memo `ADVENT door door=d winner=k/n hash=<listHash>`.
 - **No spoilers:** the published door names a winner only once they've opened. Prize sizes, the list, the hash, the
   round and the seed are public, so anyone can recompute who won; the site just doesn't say.
-- **Unclaimed prizes** stay in their wallets. The rule (a deadline, roll into the Christmas pot) isn't decided;
-  `CLAIM_DEADLINE_SECONDS` exists for when it is (default: none).
+- **Unclaimed prizes** (JJ, 29 Nov): a prize can be claimed for **24 h** from its door opening (`CLAIM_DEADLINE_SECONDS`
+  86400; `claimBy` in the open answer, 410 after). While claimable it is reserved: a door's pot is the wallet's balance
+  less gas less every prize still claimable, so nothing is promised twice. Past the window it **rolls into door 25's
+  pot** (door prizes into the door pot, Bonus Box prizes into door 25's Bonus Box), still in the same wallet.
+- **Door 25** draws the door wallet plus the Christmas wallet: at 17:50 on 25 Dec the keeper pours `XMAS_WALLET` into
+  the door wallet (if it holds `XMAS_KEYPAIR`; otherwise it alerts JJ a day ahead to move it by hand) and snapshots.
 - **Verify:** `verify-door.mjs d` and the site's Verify rebuild the list from the chain, check the hash against the
   commit memo and the memo's time against the round, check drand's signature from three relays, recompute the
   winners and find their payout transactions.
@@ -135,7 +139,7 @@ sleigh bells. The X bot from Tombola, run on the Hetzner box next to the keeper 
 2. **Split:** 70 / 10 / 10 / 10 (door / Christmas / bonus / team).
 3. **Winner curve:** Fish's table + the $20 floor; grand 40%, rest equal.
 4. **Eligibility:** 100k tokens, 30 min, 1×→3× over 72 h.
-5. **Payout:** on claim, after opening the door (Fish, 25 Nov). Unclaimed prizes: rule still open.
+5. **Payout:** on claim, after opening the door (Fish, 25 Nov). Unclaimed after 24 h: into door 25 (JJ, 29 Nov).
 6. **Draw method:** drand + published snapshot + commit memo (as above).
 7. **Doors:** 25, with the Christmas finale.
 8. **Backend:** Hetzner, plain HTTP for the village.

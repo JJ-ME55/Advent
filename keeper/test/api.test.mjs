@@ -70,7 +70,7 @@ test("opening a door needs a fresh signed nonce; an old door opens; the answer i
   assert.equal(open({ d: "1" }, { wallet, nonce, signature: sign("wrong") })[0], 401);
   const body = signed("open-1");
   const r = open({ d: "1" }, body);
-  assert.deepEqual(r, { ok: true, door: 1, wallet, inDrum: true, won: true, k: 1, lamports: "70", claimed: false, claimSignature: null, claimedAt: null });
+  assert.deepEqual(r, { ok: true, door: 1, wallet, inDrum: true, won: true, k: 1, lamports: "70", claimed: false, claimSignature: null, claimedAt: null, claimBy: null, expired: false });
   assert.equal(open({ d: "1" }, body)[0], 401, "a nonce is single-use");
   assert.equal(open({ d: "2" }, signed("open-2"))[0], 409, "door 2 is still to come");
   assert.equal(api.routes["GET /winners/:d"]({ d: "1" }).winners.length, 1, "now that they've opened, they're listed");
