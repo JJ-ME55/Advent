@@ -58,28 +58,41 @@ async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
         const t = await withRpc(conns, (cc) => cc.getTransaction(sent.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })).catch(() => null);
         return { signature: sent.signature, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
       }
-      throw new Error(`${sent.signature} ${st === "failed" ? "expired or errored on chain" : "still pending"} after ${Date.now() - t0} ms`);
+      throw new Error(`${sent.signature} ${st === "failed" ? "expired or errored on chain" : "still pending"} after ${Date.now() - t0} ms (lastValidBlockHeight ${sent.lastValidBlockHeight})`);
     } catch (e) {
       last = e;
       if (/simulation failed/i.test(e.message)) {
         // Preflight refused it. web3.js drops the RPC's reason, so ask the same node to simulate the same bytes and
         // keep the reason; a node that lags (Blockhash not found) is no verdict, so the next endpoint is offered the
         // identical signed transaction (same signature: it can never land twice).
-        const sim = await c.simulateTransaction(Transaction.from(sent.raw)).catch(() => null);
-        const reason = sim?.value?.err ? JSON.stringify(sim.value.err) : e.transactionMessage ?? e.message.split("\n")[0];
-        const logs = (sim?.value?.logs ?? e.logs ?? []).filter((l) => /error|Error|failed|insufficient/.test(l)).slice(-3);
-        refused = `${reason}${logs.length ? ` ${logs.join(" | ")}` : ""}`;
+        refused = `${await rawSimulate(c, sent.raw)} on ${c.rpcEndpoint.replace(/\?.*/, "")}`;
       }
     }
   }
   if (wentOut) {
     // It was accepted somewhere but never seen: say why the last node refused it (or what a fresh simulation says).
-    if (!refused) { const sim = await withRpc(conns, (c) => c.simulateTransaction(Transaction.from(sent.raw))).catch(() => null); refused = sim?.value?.err ? JSON.stringify(sim.value.err) : null; }
-    const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}${refused ? ` (simulation: ${refused})` : ""}`);
+    if (!refused) refused = await rawSimulate(conns[0], sent.raw);
+    const e = new Error(`sent ${sent.signature} but couldn't confirm it after ${Date.now() - t0} ms: ${last?.message.split("\n")[0]} (simulation: ${refused})`);
     e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e;
   }
   if (refused) throw new Error(`simulation failed on every endpoint: ${refused}`);
   throw last ?? new Error("no RPC endpoints");
+}
+
+/**
+ * The RPC's own verdict on signed bytes, as text: web3.js throws away `error.data.err` (BlockhashNotFound,
+ * InsufficientFundsForFee, ...) and the program logs, which is exactly what tells a drop from a bug.
+ */
+async function rawSimulate(c, raw) {
+  try {
+    const res = await fetch(c.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "simulateTransaction", params: [Buffer.from(raw).toString("base64"), { encoding: "base64", commitment: "confirmed", replaceRecentBlockhash: false, sigVerify: false }] }) });
+    const j = await res.json();
+    const v = j.result?.value ?? j.error?.data ?? {};
+    const err = v.err ?? j.error?.message ?? null;
+    const logs = (v.logs ?? []).filter((l) => /error|Error|failed|insufficient/.test(l)).slice(-3);
+    const height = await c.getBlockHeight("confirmed").catch(() => "?");
+    return `${err ? JSON.stringify(err) : "ok"}${logs.length ? ` ${logs.join(" | ")}` : ""} [height ${height}]`;
+  } catch (e) { return `unavailable: ${e.message}`; }
 }
 
 /** Polls every endpoint for `signature` until it is confirmed, failed on chain, or its blockhash has expired. */
