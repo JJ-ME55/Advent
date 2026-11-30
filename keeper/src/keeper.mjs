@@ -88,11 +88,14 @@ const chain = {
 async function claimAndSplit() {
   if (process.env.CLAIM === "0") return; // rehearsals: fees arrive by hand
   const got = await claimCreatorFees(conns, treasury, MINT, CLAIM_MIN);
-  if (!got) return;
-  log(`claim(${got.lamports} lamports) curve ${got.curve} + pool ${got.damm} tx ${got.signature}`);
-  state.claimed = (BigInt(state.claimed) + got.lamports).toString();
+  if (got) {
+    log(`claim(${got.lamports} lamports) curve ${got.curve} + pool ${got.damm} tx ${got.signature}`);
+    state.claimed = (BigInt(state.claimed) + got.lamports).toString(); save();
+  }
+  // Split whatever the treasury holds above its gas reserve, claimed just now or left behind by a split that broke
+  // off (an RPC blip mid-way): fees never wait in the treasury for the next claim.
   const spendable = (await balanceOf(conns, treasury.publicKey)) - RESERVE;
-  if (spendable <= 0n) return;
+  if (spendable < (got ? 1n : CLAIM_MIN)) return;
   for (const [name, bps] of Object.entries(SPLIT)) {
     const amt = (spendable * bps) / 10_000n;
     if (amt <= 0n) continue;
