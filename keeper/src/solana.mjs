@@ -38,7 +38,7 @@ export const memoInstruction = (text, signer) => new TransactionInstruction({ ke
  * error carrying `.signature` and `.lastValidBlockHeight`: settle it with signatureStatus(), never by resending.
  */
 async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
-  let sent = null, last;
+  let sent = null, last, wentOut = false, refused = null;
   for (const c of conns) {
     try {
       if (!sent) {
@@ -49,15 +49,25 @@ async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
         if (onSigned) await onSigned(sent.signature, sent.lastValidBlockHeight);
       }
       await c.sendRawTransaction(sent.raw, { skipPreflight: false, maxRetries: 3 });
+      wentOut = true;
       await c.confirmTransaction({ signature: sent.signature, blockhash: sent.blockhash, lastValidBlockHeight: sent.lastValidBlockHeight }, "confirmed");
       const t = await c.getTransaction(sent.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
       return { signature: sent.signature, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
     } catch (e) {
-      if (/simulation failed/i.test(e.message)) throw e; // preflight refused it: nothing went out, and no endpoint will take it
       last = e;
+      if (!wentOut && /simulation failed/i.test(e.message)) {
+        // Preflight refused it. web3.js drops the RPC's reason, so ask the same node to simulate the same bytes and
+        // keep the reason; a node that lags (Blockhash not found) is no verdict, so the next endpoint is offered the
+        // identical signed transaction (same signature: it can never land twice).
+        const sim = await c.simulateTransaction(Transaction.from(sent.raw)).catch(() => null);
+        const reason = sim?.value?.err ? JSON.stringify(sim.value.err) : e.transactionMessage ?? e.message.split("\n")[0];
+        const logs = (sim?.value?.logs ?? e.logs ?? []).filter((l) => /error|Error|failed|insufficient/.test(l)).slice(-3);
+        refused = `${reason}${logs.length ? ` ${logs.join(" | ")}` : ""}`;
+      }
     }
   }
-  if (sent) { const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}`); e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e; }
+  if (wentOut) { const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}`); e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e; }
+  if (refused) throw new Error(`simulation failed on every endpoint: ${refused}`);
   throw last ?? new Error("no RPC endpoints");
 }
 
