@@ -39,6 +39,7 @@ export const memoInstruction = (text, signer) => new TransactionInstruction({ ke
  */
 async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
   let sent = null, last, wentOut = false, refused = null;
+  const t0 = Date.now();
   for (const c of conns) {
     try {
       if (!sent) {
@@ -50,12 +51,17 @@ async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
       }
       await c.sendRawTransaction(sent.raw, { skipPreflight: false, maxRetries: 3 });
       wentOut = true;
-      await c.confirmTransaction({ signature: sent.signature, blockhash: sent.blockhash, lastValidBlockHeight: sent.lastValidBlockHeight }, "confirmed");
-      const t = await c.getTransaction(sent.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-      return { signature: sent.signature, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
+      // Confirmed by polling every endpoint for the signature (no websocket: a relay whose subscription never fires
+      // would otherwise look like a drop), until it lands or its blockhash expires.
+      const st = await waitForSignature(conns, sent.signature, sent.lastValidBlockHeight);
+      if (st === "confirmed") {
+        const t = await withRpc(conns, (cc) => cc.getTransaction(sent.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })).catch(() => null);
+        return { signature: sent.signature, slot: t?.slot ?? null, blockTime: t?.blockTime ?? null };
+      }
+      throw new Error(`${sent.signature} ${st === "failed" ? "expired or errored on chain" : "still pending"} after ${Date.now() - t0} ms`);
     } catch (e) {
       last = e;
-      if (!wentOut && /simulation failed/i.test(e.message)) {
+      if (/simulation failed/i.test(e.message)) {
         // Preflight refused it. web3.js drops the RPC's reason, so ask the same node to simulate the same bytes and
         // keep the reason; a node that lags (Blockhash not found) is no verdict, so the next endpoint is offered the
         // identical signed transaction (same signature: it can never land twice).
@@ -66,9 +72,25 @@ async function sendAndConfirm(conns, tx, signers, { onSigned } = {}) {
       }
     }
   }
-  if (wentOut) { const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}`); e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e; }
+  if (wentOut) {
+    // It was accepted somewhere but never seen: say why the last node refused it (or what a fresh simulation says).
+    if (!refused) { const sim = await withRpc(conns, (c) => c.simulateTransaction(Transaction.from(sent.raw))).catch(() => null); refused = sim?.value?.err ? JSON.stringify(sim.value.err) : null; }
+    const e = new Error(`sent ${sent.signature} but couldn't confirm it: ${last?.message}${refused ? ` (simulation: ${refused})` : ""}`);
+    e.signature = sent.signature; e.lastValidBlockHeight = sent.lastValidBlockHeight; throw e;
+  }
   if (refused) throw new Error(`simulation failed on every endpoint: ${refused}`);
   throw last ?? new Error("no RPC endpoints");
+}
+
+/** Polls every endpoint for `signature` until it is confirmed, failed on chain, or its blockhash has expired. */
+async function waitForSignature(conns, signature, lastValidBlockHeight, { every = 2000, max = 120_000 } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    let st = "pending";
+    try { st = await signatureStatus(conns, signature, lastValidBlockHeight); } catch { /* every endpoint blipped: ask again */ }
+    if (st !== "pending" || Date.now() - t0 > max) return st;
+    await new Promise((r) => setTimeout(r, every));
+  }
 }
 
 /**
