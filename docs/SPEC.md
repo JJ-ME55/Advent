@@ -29,8 +29,8 @@ so **4% of volume reaches the treasury**. At the migration threshold Meteora's m
 the same 5% fee in SOL; 100% of the LP is the partner's and permanently locked, and that locked position keeps earning
 the pool's fee (Meteora again 20%). The keeper claims both hourly (`keeper/src/claim.mjs`). 1B supply, 6 decimals,
 immutable metadata, no vesting, no leftover. Threshold and share of supply at migration: ours to set in the config
-(`scripts/meteora.mjs config --threshold --percent`; pump.fun's are ~85 SOL / ~20%). Rehearsed end to end on devnet
-(`keeper/test/meteora-devnet.mjs`). No capital needed beyond rent (~0.05 SOL).
+(`scripts/meteora.mjs config --threshold --percent`; pump.fun's are ~85 SOL / ~20%). Rehearsed end to end on devnet on 30 Nov
+(`keeper/test/meteora-devnet.mjs`: launch, trades, 80/20 split, claim, graduation, locked LP earning, 20% after, claim again). No capital needed beyond rent (~0.05 SOL).
 
 **Split of every claim:** 70% today's door · 10% Christmas door · 10% Bonus Box · 10% team.
 (Fish: 3% rewards / 0.5% team of 3.5% ≈ 86/14. With 1% in, 10% team is ~0.1% of volume; the 10% burn from draft 1

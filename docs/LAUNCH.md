@@ -6,7 +6,7 @@ payouts from the hot wallets.
 ## Before
 1. **Wallets.** `keys/treasury.json` is the Meteora **partner** (the config's `feeClaimer`): the config and the coin are
    created by it (`scripts/meteora.mjs`), so every fee goes to it. Fund it with ~0.15 SOL (config + coin + pool rent
-   ~0.05, the rest gas). `door.json` and `bonus.json` pay the claims (from the API process, which needs both keys) and
+   ~0.05, its token account for the coin ~0.002 on the first claim, the rest gas). `door.json` and `bonus.json` pay the claims (from the API process, which needs both keys) and
    need ~0.05 SOL each for gas; the keeper's `RESERVE_SOL` keeps that back. `XMAS_WALLET` and `TEAM_WALLET` are cold
    addresses of your choice.
 2. **Hetzner.** `deploy/README.md`. Keys copied by hand, `.env` filled, services enabled but the keeper waits: it

@@ -93,7 +93,9 @@ export async function feeStatus(conns, treasury, mint) {
 /**
  * Claim the curve's partner fee and every DAMM v2 position's fee into the treasury when together they reach
  * `minLamports`. Returns { lamports, signature, signatures } or null when there was nothing worth claiming.
- * `lamports` is the treasury's actual gain (so after transaction fees).
+ * `lamports` is the treasury's actual gain (so after transaction fees). The program wants the claimer's token account
+ * for the coin even though no coin is taken (maxBaseAmount 0), so the very first claim also pays that account's rent
+ * once (~0.002 SOL); it then reports the fee claimed rather than a negative gain.
  */
 export async function claimCreatorFees(conns, treasuryKeypair, mint, minLamports = 50_000_000n) {
   const treasury = treasuryKeypair.publicKey;

@@ -10,7 +10,8 @@
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { connections, loadKeypair, balanceOf, sendSol, sendTransaction, withRpc, rpcDeltas } from "../src/solana.mjs";
 import { dbc, cp, BN, NATIVE_MINT, configParameters, feeStatus, claimCreatorFees, LAUNCH_EXCLUSIONS, DBC_POOL_AUTHORITY, DAMM_V2_POOL_AUTHORITY } from "../src/claim.mjs";
-import { replay } from "../src/snapshot.mjs";
+import { replay } from "../src/drum.mjs";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 
 process.env.RPC_URL = process.env.RPC_URL ?? "https://api.devnet.solana.com";
@@ -54,17 +55,19 @@ const buyers = existsSync(BUYERS_FILE) ? JSON.parse(readFileSync(BUYERS_FILE, "u
 writeFileSync(BUYERS_FILE, JSON.stringify(buyers.map((k) => [...k.secretKey])));
 for (const b of buyers) log(`buyer ${b.publicKey.toBase58()} holds ${sol(await balanceOf(conns, b.publicKey))}`);
 const topUp = async (b, want) => { const have = await balanceOf(conns, b.publicKey); if (have < want) await retry(() => sendSol(conns, treasury, b.publicKey, want - have, "ADVENT devnet: buyer")); };
-await topUp(buyers[0], BigInt(Math.round(THRESHOLD * LAMPORTS_PER_SOL)) + 40_000_000n);
+await topUp(buyers[0], BigInt(Math.round(THRESHOLD * LAMPORTS_PER_SOL)) * 110n / 100n + 40_000_000n); // the graduation buy overshoots by a few percent
 await topUp(buyers[1], 40_000_000n);
-const buy = async (b, lamports) => {
+// swapMode 0 is exact-in (what a wallet does); 1 is partial fill, which lets the final buy overshoot the threshold and
+// the program fill only what the curve can take (the SDK's exact-in quote refuses to exceed it, even by a lamport)
+const buy = async (b, lamports, swapMode = dbc.SwapMode?.ExactIn ?? 0) => {
   const vp = await withRpc(conns, (c) => client(c).state.getPool(pool));
   const cfgState = await withRpc(conns, (c) => client(c).state.getPoolConfig((vp.poolState ?? vp).config));
   const currentPoint = await withRpc(conns, (c) => dbc.getCurrentPoint(c, cfgState.activationType));
   const amountIn = new BN(lamports.toString());
-  const quote = await withRpc(conns, (c) => client(c).pool.swapQuote({ virtualPool: vp, config: cfgState, swapBaseForQuote: false, amountIn, slippageBps: 500, currentPoint }));
-  const stx = await withRpc(conns, (c) => client(c).pool.swap({ owner: b.publicKey, amountIn, minimumAmountOut: quote.minimumAmountOut, swapBaseForQuote: false, pool, referralTokenAccount: null }));
+  const quote = await withRpc(conns, (c) => client(c).pool.swapQuote2({ virtualPool: vp, config: cfgState, swapBaseForQuote: false, amountIn, slippageBps: 500, currentPoint, swapMode }));
+  const stx = await withRpc(conns, (c) => client(c).pool.swap2({ owner: b.publicKey, amountIn, minimumAmountOut: quote.minimumAmountOut, swapBaseForQuote: false, pool, referralTokenAccount: null, swapMode }));
   const rr = await retry(() => sendTransaction(conns, stx, [b]), 2);
-  log(`buy(${b.publicKey.toBase58().slice(0, 6)}, ${sol(lamports)}) -> ${(quote.outputAmount ?? quote.amountOut)?.toString()} base (min ${quote.minimumAmountOut.toString()}), tx ${rr.signature}`);
+  log(`buy(${b.publicKey.toBase58().slice(0, 6)}, ${sol(lamports)}${swapMode === 1 ? ", partial fill" : ""}) -> ${(quote.outputAmount ?? quote.amountOut)?.toString()} base (min ${quote.minimumAmountOut.toString()}${quote.includedFeeInputAmount ? `, took ${quote.includedFeeInputAmount.toString()} in` : ""}), tx ${rr.signature}`);
   return quote;
 };
 await buy(buyers[0], 20_000_000n);
@@ -76,11 +79,15 @@ check(s.curve === expectPartner, "the partner's share is 80% of the 5% fee");
 check(BigInt(s.state.protocolQuoteFee.toString()) === (30_000_000n * 500n / 10_000n) * 20n / 100n, "Meteora's share is 20%");
 
 // 3. claim into the treasury (the keeper's hourly step), then the split is the keeper's ordinary code path
+// the program wants the claimer's token account for the coin even with maxBaseAmount 0: the first claim pays its rent once
+const baseAta = getAssociatedTokenAddressSync(mint.publicKey, treasury.publicKey);
+const ataBefore = await withRpc(conns, (c) => c.getAccountInfo(baseAta, "confirmed"));
 const before = await balanceOf(conns, treasury.publicKey);
 const got = await claimCreatorFees(conns, treasury, MINT, 0n);
 const after = await balanceOf(conns, treasury.publicKey);
-log(`claim(${got?.lamports} lamports) tx ${got?.signature}; treasury ${sol(before)} -> ${sol(after)}`);
-check(got && after - before >= expectPartner - 10_000n, "the claim landed in the treasury (less the tx fee)");
+const ataRent = ataBefore ? 0n : BigInt((await withRpc(conns, (c) => c.getAccountInfo(baseAta, "confirmed")))?.lamports ?? 0);
+log(`claim(${got?.lamports} lamports) tx ${got?.signature}; treasury ${sol(before)} -> ${sol(after)}${ataRent ? ` after paying ${ataRent} lamports rent for its token account (once)` : ""}`);
+check(got && after - before + ataRent >= expectPartner - 10_000n, "the claim landed in the treasury (less the tx fee and the one-off token account rent)");
 s = await feeStatus(conns, treasury.publicKey, MINT);
 check(s.curve === 0n, "nothing left on the curve after the claim");
 
@@ -95,10 +102,22 @@ const held = [...holders.keys()].sort();
 check(held.length === 2 && buyers.every((b) => held.includes(b.publicKey.toBase58())), `after the exclusions the holders are exactly the two buyers (${held.length})`);
 
 // 5. graduate: buy past the threshold, then run the migration ourselves (Meteora's migrator does this on mainnet)
-await buy(buyers[0], BigInt(Math.round(THRESHOLD * LAMPORTS_PER_SOL))); // more than the curve still needs: the swap stops at the threshold
-let vp = await withRpc(conns, (c) => client(c).state.getPool(pool)); vp = vp.poolState ?? vp;
-log(`quote reserve ${sol(vp.quoteReserve.toString())}, threshold ${THRESHOLD} SOL, migration progress ${vp.migrationProgress}`);
-if (BigInt(vp.quoteReserve.toString()) < BigInt(Math.round(THRESHOLD * LAMPORTS_PER_SOL))) { await buy(buyers[1], 20_000_000n); vp = await withRpc(conns, (c) => client(c).state.getPool(pool)); vp = vp.poolState ?? vp; }
+// the SDK's quote refuses an input the curve can't absorb, so size each buy to what the curve still needs: the 5% fee
+// comes off the input first, so remaining / 0.95, trying a little over and then less until the quote accepts it
+const THRESHOLD_LAMPORTS = BigInt(Math.round(THRESHOLD * LAMPORTS_PER_SOL));
+const poolState = async () => { const v = await withRpc(conns, (c) => client(c).state.getPool(pool)); return v.poolState ?? v; };
+const buyRemainder = async (b) => {
+  const need = THRESHOLD_LAMPORTS - BigInt((await poolState()).quoteReserve.toString());
+  if (need <= 0n) return;
+  await buy(b, (need * 10_000n / 9_500n) * 102n / 100n, 1 /* PartialFill */); // 2% over what the curve needs; the program keeps the rest
+};
+let vp;
+for (let round = 0; round < 6; round++) {
+  vp = await poolState();
+  log(`quote reserve ${sol(vp.quoteReserve.toString())}, threshold ${THRESHOLD} SOL, migration progress ${vp.migrationProgress}`);
+  if (BigInt(vp.quoteReserve.toString()) >= THRESHOLD_LAMPORTS || Number(vp.migrationProgress) > 0) break;
+  await buyRemainder(buyers[round === 0 ? 0 : 1]);
+}
 const mig = await withRpc(conns, (c) => client(c).migration.migrateToDammV2({ payer: treasury.publicKey, pool }));
 r = await retry(() => sendTransaction(conns, mig.transaction, [treasury, mig.firstPositionNftKeypair, mig.secondPositionNftKeypair]), 2);
 log(`migrated to DAMM v2, tx ${r.signature}`);
